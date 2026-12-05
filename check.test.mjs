@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { checkEndpoint, formatReport, monitorOrigin, monitorProvider, runMonitor, tomorrowInBerlin, validateAvailability, validatePage } from "./check.mjs";
 
-const html = "<html><title>Oota Regensburg</title><main>Our restaurant</main></html>";
+const html = readFileSync(new URL("./fixtures/homepage-head.html", import.meta.url), "utf8");
+const menuHtml = readFileSync(new URL("./fixtures/menu-head.html", import.meta.url), "utf8");
 const response = (body, status = 200, type = "text/html") => new Response(body, { status, headers: { "Content-Type": type } });
 const instant = async () => {};
 
@@ -74,6 +76,37 @@ test("HTTP 200 provider suspension and unrelated pages are failures", () => {
   assert.match(validatePage(`${html} Site was paused as it reached its usage limits.`, "text/html"), /suspension/);
   assert.match(validatePage("<title>Login</title><main>Sign in</main>", "text/html"), /missing/);
   assert.equal(validatePage(html, "text/html; charset=utf-8"), null);
+});
+
+test("the live German SEO title is healthy using the site's brand and Restaurant identity", () => {
+  const title = html.match(/<title>(.*?)<\/title>/)[1];
+  assert.equal(title, "Indisches Restaurant in Regensburg – Authentische südindische Küche");
+  assert.ok(!/oota/i.test(title));
+  assert.equal(validatePage(html, "text/html; charset=utf-8"), null);
+  assert.equal(validatePage(html.replace('property="og:site_name" content="Oota Regensburg"', "content='Oota Regensburg' property='og:site_name'"), "text/html"), null);
+});
+
+test("the live menu is healthy with its branded title and Restaurant identity without og:site_name", () => {
+  assert.ok(!menuHtml.includes("og:site_name"));
+  assert.equal(validatePage(menuHtml, "text/html; charset=utf-8"), null);
+  assert.match(validatePage(menuHtml.replace('"name":"Oota South Indian Restaurant"', '"name":"Other restaurant"'), "text/html"), /missing/);
+});
+
+test("brand, canonical or a copied title alone cannot mark an unrelated page healthy", () => {
+  const failures = [
+    "<title>Oota Regensburg</title><main>Sign in</main>",
+    '<title>Restaurant</title><link rel="canonical" href="https://ootarestaurant.de"><main>Other site</main>',
+    html.replace('content="Oota Regensburg"', 'content="Other restaurant"'),
+    html.replace('"name":"Oota South Indian Restaurant"', '"name":"Other restaurant"'),
+    html.replace('"url":"https://ootarestaurant.de"', '"url":"https://unrelated.example"'),
+    html.replace('"@type":"Restaurant"', '"@type":"WebSite"'),
+    html.replace('"@type":"Restaurant"', '"@type":invalid'),
+    html.replace('<main>', '<section>').replace('</main>', '</section>'),
+    html.replace(/<title>.*?<\/title>/, '<title>Login | Oota Regensburg</title>'),
+    html.replace('<main>', '<main><input type="password">'),
+    '<title>Render</title><main>Your service is waking up</main>',
+  ];
+  for (const body of failures) assert.match(validatePage(body, "text/html"), /missing/);
 });
 
 test("closed or fully booked days count as healthy without inventing availability", () => {

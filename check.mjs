@@ -4,6 +4,22 @@ import { pathToFileURL } from "node:url";
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const PAUSED_PAGE = /site was paused|deployment is temporarily paused|site not available|usage limits/i;
 
+function htmlAttribute(attributes, name) {
+  for (const match of attributes.matchAll(/(?:^|\s)([^\s=]+)\s*=\s*(["'])(.*?)\2/gs)) {
+    if (match[1].toLowerCase() === name) return match[3];
+  }
+  return null;
+}
+
+function hasRestaurantIdentity(value) {
+  if (Array.isArray(value)) return value.some(hasRestaurantIdentity);
+  if (!value || typeof value !== "object") return false;
+  const types = Array.isArray(value["@type"]) ? value["@type"] : [value["@type"]];
+  return (types.includes("Restaurant") && value.name === "Oota South Indian Restaurant"
+    && ["https://ootarestaurant.de", "https://ootarestaurant.de/"].includes(value.url))
+    || (Array.isArray(value["@graph"]) && value["@graph"].some(hasRestaurantIdentity));
+}
+
 export function monitorOrigin(value = "https://ootarestaurant.de") {
   const url = new URL(value);
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
@@ -30,7 +46,21 @@ export function tomorrowInBerlin(now = new Date()) {
 export function validatePage(body, contentType) {
   if (!contentType.includes("text/html")) return "Expected an HTML page.";
   if (PAUSED_PAGE.test(body)) return "Hosting suspension page detected.";
-  if (!/<title[^>]*>[^<]*oota/i.test(body) || !/<main(?:\s|>)/i.test(body)) {
+  // SEO titles need not contain the brand. Require the actual public site's
+  // independent brand and Restaurant schema markers, not an arbitrary 200 page.
+  const markup = body.replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  const title = markup.match(/<title\b[^>]*>([^<]+)<\/title\s*>/i)?.[1]?.trim();
+  const hasBrand = /(?:^|\W)Oota Regensburg(?:$|\W)/i.test(title ?? "") || [...markup.matchAll(/<meta\b([^>]*)>/gi)].some((match) =>
+    htmlAttribute(match[1], "property") === "og:site_name"
+    && htmlAttribute(match[1], "content") === "Oota Regensburg");
+  const hasIdentity = [...body.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].some((match) => {
+    if (htmlAttribute(match[1], "type") !== "application/ld+json") return false;
+    try { return hasRestaurantIdentity(JSON.parse(match[2])); } catch { return false; }
+  });
+  const hasPasswordInput = [...markup.matchAll(/<input\b([^>]*)>/gi)].some((match) =>
+    htmlAttribute(match[1], "type")?.toLowerCase() === "password");
+  if (!title || /\blog\s*in\b|\bsign\s*in\b|\banmelden\b|\banmeldung\b|\badmin\b/i.test(title)
+    || hasPasswordInput || !/<main(?:\s|>)/i.test(markup) || !hasBrand || !hasIdentity) {
     return "Expected Oota page content is missing.";
   }
   return null;
