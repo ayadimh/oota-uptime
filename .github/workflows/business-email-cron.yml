@@ -1,0 +1,45 @@
+# Standalone template for ayadimh/oota-uptime; never install in the private app.
+# Scheduled sends remain disabled until both explicit activation flags are true.
+name: Oota business-email scheduler
+
+on:
+  workflow_dispatch: # Read-only warm-up only; never sends email.
+  schedule:
+    - cron: '0 8 * * *'
+    - cron: '0 9 * * *'
+    - cron: '0 11 * * *'
+    - cron: '0 20 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oota-business-email-cron
+  cancel-in-progress: false
+
+jobs:
+  execute:
+    if: >-
+      github.repository == 'ayadimh/oota-uptime' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.OOTA_EXTERNAL_CRON_ENABLED == 'true' &&
+        vars.OOTA_PREVIOUS_CRON_DISABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: oota-cron-production
+    steps:
+      - name: Read reviewed scheduler source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Warm application and invoke at most one scheduled job
+        env:
+          OOTA_EXTERNAL_CRON_ENABLED: ${{ vars.OOTA_EXTERNAL_CRON_ENABLED }}
+          OOTA_PREVIOUS_CRON_DISABLED: ${{ vars.OOTA_PREVIOUS_CRON_DISABLED }}
+          OOTA_CRON_ORIGIN: ${{ vars.OOTA_CRON_ORIGIN }}
+          OOTA_CRON_MODE: ${{ github.event_name == 'workflow_dispatch' && 'preflight' || 'scheduled' }}
+          OOTA_CRON_SCHEDULE: ${{ github.event.schedule }}
+          CRON_SECRET: ${{ github.event_name == 'schedule' && secrets.OOTA_CRON_SECRET || '' }}
+        run: node scripts/cron/run.mjs
