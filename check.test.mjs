@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkEndpoint, formatReport, monitorOrigin, runMonitor, tomorrowInBerlin, validateAvailability, validatePage } from "./check.mjs";
+import { checkEndpoint, formatReport, monitorOrigin, runFallbackMonitor, runMonitor, runMonitorWithFallback, tomorrowInBerlin, validateAvailability, validatePage } from "./check.mjs";
 
 const html = "<html><title>Oota Regensburg</title><main>Our restaurant</main></html>";
 const response = (body, status = 200, type = "text/html") => new Response(body, { status, headers: { "Content-Type": type } });
@@ -86,4 +86,38 @@ test("report states that email and booking completion are not tested", async () 
   assert.equal(report.ok, true);
   assert.match(formatReport(report), /do not prove that email delivery/);
   assert.match(formatReport(report), /\*\*PASS\*\*/);
+});
+
+const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+const fallbackResponse = (url) => url.pathname.endsWith(".png") ? response(png, 200, "image/png")
+  : url.pathname.endsWith(".css") ? response("body{color:black}", 200, "text/css") : response(html);
+
+test("fallback separately checks HTML, menu, stylesheet and logo bytes", async () => {
+  const paths = [];
+  const report = await runFallbackMonitor({ fetchFn: async url => { paths.push(url.pathname); return fallbackResponse(url); }, wait: instant });
+  assert.equal(report.ok, true);
+  assert.deepEqual(paths.sort(), ["/", "/assets/logo.png", "/menu/", "/styles.css"]);
+});
+
+test("working fallback never turns a primary outage into a healthy workflow", async () => {
+  const report = await runMonitorWithFallback({ fetchFn: async url => url.hostname === "ootarestaurant.de" ? response("paused", 503) : fallbackResponse(url), wait: instant });
+  assert.equal(report.ok, false);
+  assert.equal(report.primaryOk, false);
+  assert.equal(report.fallback.ok, true);
+  assert.match(report.serviceStatus, /^DEGRADED/);
+  assert.match(formatReport(report), /does not restore online booking/);
+});
+
+test("missing fallback assets are detected even when its HTML works", async () => {
+  const report = await runFallbackMonitor({ fetchFn: async url => url.pathname.endsWith(".png") ? response(html, 200, "image/png") : fallbackResponse(url), wait: instant });
+  assert.equal(report.ok, false);
+  assert.match(report.checks[3].error, /logo image/);
+});
+
+test("fallback homepage failure skips its menu and asset requests", async () => {
+  let requests = 0;
+  const report = await runFallbackMonitor({ fetchFn: async () => { requests++; return response("down", 503); }, wait: instant });
+  assert.equal(report.ok, false);
+  assert.equal(requests, 2);
+  assert.equal(report.skipped.length, 3);
 });
