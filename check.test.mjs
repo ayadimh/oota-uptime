@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkEndpoint, formatReport, monitorOrigin, runMonitor, tomorrowInBerlin, validateAvailability, validatePage } from "./check.mjs";
+import { checkEndpoint, formatReport, monitorOrigin, monitorProvider, runMonitor, tomorrowInBerlin, validateAvailability, validatePage } from "./check.mjs";
 
 const html = "<html><title>Oota Regensburg</title><main>Our restaurant</main></html>";
 const response = (body, status = 200, type = "text/html") => new Response(body, { status, headers: { "Content-Type": type } });
@@ -9,6 +9,59 @@ const instant = async () => {};
 test("only HTTPS origins without credentials/path/query are accepted", () => {
   assert.equal(monitorOrigin(), "https://ootarestaurant.de");
   for (const url of ["http://ootarestaurant.de", "https://user:pass@ootarestaurant.de", "https://ootarestaurant.de/menu", "https://ootarestaurant.de?secret=1"]) assert.throws(() => monitorOrigin(url));
+});
+
+test("cold-start tolerance requires an explicit supported provider", () => {
+  assert.equal(monitorProvider(), "standard");
+  assert.equal(monitorProvider("render"), "render");
+  assert.throws(() => monitorProvider("arbitrary-provider"));
+});
+
+test("Render waits for the real app after a one-minute wake-up and then checks menu and availability", async () => {
+  let clock = 0;
+  const calls = [];
+  const report = await runMonitor({ provider: "render", nowMs: () => clock, wait: async (ms) => { clock += ms; },
+    fetchFn: async (url, options) => {
+      calls.push({ path: url.pathname, method: options.method, redirect: options.redirect, at: clock });
+      if (url.pathname === "/" && clock < 60000) return response("<title>Render</title><main>Your service is waking up</main>");
+      return url.pathname.startsWith("/api/") ? response('{"slots":[],"blocks":[]}', 200, "application/json") : response(html);
+    },
+  });
+  assert.equal(report.ok, true);
+  assert.equal(report.checks[0].attempts, 13);
+  assert.equal(clock, 60000);
+  assert.equal(calls.filter(call => call.path !== "/").length, 2);
+  assert.ok(calls.filter(call => call.path !== "/").every(call => call.at >= 60000));
+  assert.ok(calls.every(call => call.method === "GET" && call.redirect === "manual"));
+  assert.ok(calls.every(call => ["/", "/menu", "/api/reservation/availability"].includes(call.path)));
+});
+
+test("Render warm-up remains bounded and never treats provider or redirect pages as the app", async () => {
+  for (const failure of [() => response("<title>Render</title><main>Waking up</main>"),
+    () => response(`${html} Site was paused as it reached its usage limits.`),
+    () => new Response(null, { status: 302, headers: { Location: "https://unrelated.example/" } })]) {
+    let clock = 0;
+    const calls = [];
+    const report = await runMonitor({ provider: "render", nowMs: () => clock, wait: async (ms) => { clock += ms; },
+      fetchFn: async (url) => { calls.push(url.pathname); return failure(); },
+    });
+    assert.equal(report.ok, false);
+    assert.equal(clock, 90000);
+    assert.ok(calls.length <= 19);
+    assert.ok(calls.every(path => path === "/"));
+    assert.deepEqual(report.skipped, ["Menu page", "Reservation availability"]);
+  }
+});
+
+test("Render warm-up does not increase retries for menu or availability", async () => {
+  const calls = [];
+  const report = await runMonitor({ provider: "render", wait: instant,
+    fetchFn: async (url) => { calls.push(url.pathname); return url.pathname === "/" ? response(html) : response("bad", 503); },
+  });
+  assert.equal(report.ok, false);
+  assert.equal(calls.filter(path => path === "/").length, 1);
+  assert.equal(calls.filter(path => path === "/menu").length, 2);
+  assert.equal(calls.filter(path => path === "/api/reservation/availability").length, 2);
 });
 
 test("next calendar day uses Berlin time through DST and year changes", () => {

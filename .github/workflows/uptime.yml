@@ -23,4 +23,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Check public pages and reservation availability
+        env:
+          OOTA_MONITOR_PROVIDER: render
         run: node check.mjs
